@@ -1,8 +1,8 @@
 # AI Lead Enrichment (n8n)
 
 > A three-workflow cold outreach pipeline: it scrapes each lead's website, scores fit with an LLM,
-> sends at most 15 researched emails a day at 09:30 in the prospect's timezone, and follows up on
-> the same thread three times, stopping the moment someone replies.
+> sends at most 25 researched emails a day at 09:30 in the prospect's timezone, and follows up on
+> the same thread four times, stopping the moment someone replies.
 
 A live build page with the 30s overview: **[inodepi.github.io/lead-enrichment →](https://inodepi.github.io/lead-enrichment/)**
 
@@ -13,7 +13,7 @@ A live build page with the 30s overview: **[inodepi.github.io/lead-enrichment �
 ![Discord](https://img.shields.io/badge/ping-Discord-5865F2?logo=discord&logoColor=white)
 
 
-A three-workflow pipeline for a 15/day B2B cold outreach sequence.
+A three-workflow pipeline for a 25/day B2B cold outreach sequence.
 
 ![Cold Outreach 1 — CSV Ingest & Enrichment](./assets/screenshot-1.png)
 ![Cold Outreach 2 — Cold Email Sender](./assets/screenshot-2.png)
@@ -22,18 +22,16 @@ A three-workflow pipeline for a 15/day B2B cold outreach sequence.
 ## Bind before activating
 
 1. **Google Drive**
-   - Workflow 1 → `New CSV in lead_csv` → folder `LEADS/lead_csv/`
-   - Workflow 1 → `Move CSV to Completed` → folder `LEADS/leads_csv_completed/`
+   - Workflow 1 → `New CSV in lead_csv` → your `LEADS/lead_csv/` folder (`YOUR_DRIVE_LEAD_CSV_FOLDER_ID`)
+   - Workflow 1 → `Move CSV to Completed` → `LEADS/leads_csv_completed/` (`YOUR_DRIVE_COMPLETED_FOLDER_ID`)
 2. **Google Sheets**
-   - Every Google Sheets node → spreadsheet `LEADS` and tab `LEADS`
+   - Every Google Sheets node → your `LEADS` spreadsheet (`YOUR_GOOGLE_SHEET_ID`), tab `LEADS`
    - Create the tab with the schema below first.
-3. **Credentials** (already attached where available)
-   - Drive/Sheets: `google-service`
-   - Gmail: `Gmail account`
+3. **Credentials**
+   - Attach your own Google Drive/Sheets, Gmail, OpenAI and Discord credentials to the nodes that need them (credential IDs were removed from the exports).
    - LLM: `OpenAI account` (used with model `beam-free`)
-   - Discord: `lead-uploads`, `outreach-logs`, `outreach-replies`
 4. **Daily cap**
-   - `15` is hardcoded in Workflow 2 `Cap & Pick Target` and Workflow 3 `Cap & Filter Active`.
+   - `25` is hardcoded in Workflow 2 `Cap & Pick Target` and Workflow 3 `Cap & Filter Active`.
    - Change both together; they share the same day count.
 5. **Signature**
    - Hardcoded in Workflow 2 `Prepare Email` and Workflow 3 `Analyze Thread`, and sent as HTML (`emailType: html`):
@@ -71,6 +69,8 @@ A three-workflow pipeline for a 15/day B2B cold outreach sequence.
 | `replied_fu2?` | No / Yes |
 | `follow up 3` | Pending / Sent |
 | `replied_fu3?` | No / Yes |
+| `follow up 4` | Pending / Sent — referral ask |
+| `replied_fu4?` | No / Yes |
 | `Final status` | Ready / Active / Bounced / Replied / Completed |
 | `thread_id` | Gmail thread ID |
 | `last_contacted` | ISO 8601 UTC |
@@ -78,8 +78,8 @@ A three-workflow pipeline for a 15/day B2B cold outreach sequence.
 ## How it runs
 
 - **W1** polls `lead_csv/` every 5 minutes. It parses the CSV, drops rows with no email/website, drops duplicates already in LEADS, scrapes `r.jina.ai` at 3.5s intervals, enriches with Beam Free strict JSON, computes the next weekday 09:30 in the prospect's timezone, appends with `Final status = Ready`, moves the CSV, and posts to `lead-uploads`.
-- **W2** runs every 15 minutes. It counts today's sends, stops at 15, picks one `Ready` row whose `best_send_time` is due, writes the email with Beam Free, sends via Gmail, waits 10 minutes, checks `from:mailer-daemon`, then marks `Bounced` or `Active` and posts to `outreach-logs`.
-- **W3** runs every 30 minutes. It selects due `Active` rows, skips bounced/missing-thread rows, compares the Gmail thread's message count to the expected outbound count, marks replies, and otherwise sends FU1/FU2/FU3 at +3 business days 09:30 local. After FU3 is sent, the next run marks the row `Completed`.
+- **W2** runs every 15 minutes. It counts today's sends, stops at 25, picks one `Ready` row whose `best_send_time` is due, writes the email with Beam Free, sends via Gmail (no blind retry), immediately marks the row `Active` with its `thread_id` and next `best_send_time`, waits 10 minutes, checks `from:mailer-daemon`, then marks `Bounced` or posts to `outreach-logs`.
+- **W3** runs every 30 minutes. It selects due `Active` rows, skips bounced/missing-thread rows, compares the Gmail thread's message count to the expected outbound count, marks replies, and otherwise sends FU1/FU2/FU3/FU4 at +3 business days 09:30 local (FU4 is the referral ask). After FU4 is sent, the next run marks the row `Completed`.
 
 ## Tests already run
 
@@ -87,7 +87,7 @@ Pin-data tests passed for:
 
 - W1: CSV → dedupe → enrich → timezone math → append output.
 - W2: due row → email body + signature → delivered path → next follow-up at +3 business days.
-- W3: reply detected after cold email, FU1 sent path, and FU3 → Completed path.
+- W3: reply detected after cold email, FU1 sent path, FU4 referral ask, and FU4 → Completed path.
 
 ## Known limitations
 

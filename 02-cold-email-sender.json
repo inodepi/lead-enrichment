@@ -1,0 +1,715 @@
+{
+  "name": "Cold Outreach 2 — Cold Email Sender",
+  "description": "Every 15 min: cap check, pick one Ready lead due now, OpenAI cold email, Gmail send, 10 min bounce check, update LEADS.",
+  "nodes": [
+    {
+      "id": "2fdf5e19-4d5a-4af0-a930-3bbf7c0fd008",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        112
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "836faa4c-2f23-4d57-b0e9-627f695415e8",
+      "name": "Read LEADS",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        224,
+        112
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "options": {
+          "returnFirstMatch": false
+        }
+      }
+    },
+    {
+      "id": "69a01b8c-c0b9-40e6-a13f-c86861eb849b",
+      "name": "Cap & Pick Target",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const cap = 25;\nconst now = new Date();\nconst nowIso = now.toISOString();\nconst today = nowIso.slice(0, 10);\nconst rows = $input.all().map(i => i.json);\nconst sentToday = rows.filter(r => {\n  if (String(r['last_contacted'] || '').slice(0, 10) !== today) return false;\n  const cold = String(r['Cold email sent'] || '');\n  const fu = ['follow up 1', 'follow up 2', 'follow up 3', 'follow up 4'].some(k => String(r[k] || '') === 'Sent');\n  return cold === 'Sent' || cold === 'Bounced' || fu;\n}).length;\nif (sentToday >= cap) return [];\nconst due = rows.filter(r => String(r['Final status'] || '') === 'Ready' && String(r['Cold email sent'] || '') === 'Pending' && String(r['best_send_time'] || '') !== '' && String(r['best_send_time']) <= nowIso);\ndue.sort((a, b) => String(a['best_send_time']).localeCompare(String(b['best_send_time'])));\nif (!due.length) return [];\nreturn [{ json: Object.assign({}, due[0], { sent_today: sentToday, daily_cap: cap }) }];"
+      }
+    },
+    {
+      "id": "3c72c825-c2ea-47b6-8593-5088585ed85d",
+      "name": "Generate Email",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        672,
+        112
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=You write a short B2B cold email. Return strict JSON only.\nProspect: {{ $json[\"CEO\"] }} at {{ $json[\"Company Name\"] }}\nWebsite: {{ $json.website }}\nFit score: {{ $json[\"fit score\"] }}/10\nRecommended offer: {{ $json[\"best workflow to offer\"] }}\nContext: {{ $json.scraped_context }}\n\nRules: 90 words max, one clear CTA, no markdown, no links, no placeholders, no signature. The signature is added later. Subject under 60 chars. Output {\"subject\":\"...\",\"body\":\"...\"}.",
+        "hasOutputParser": true,
+        "batching": {
+          "batchSize": 1
+        },
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "You are a strict JSON generator. Output ONLY a valid JSON object with keys subject (string, under 60 chars) and body (string, under 90 words). No markdown, no code fences, no explanation."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5aa22bde-ca06-4ca4-bfcb-2db48f2e85ba",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        688,
+        336
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "beam-free",
+          "cachedResultName": "beam-free"
+        },
+        "responsesApiEnabled": false,
+        "options": {
+          "temperature": 0.2
+        }
+      }
+    },
+    {
+      "id": "fae49026-16c3-423a-aed6-ac9ca680029d",
+      "name": "Cold Email JSON",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        816,
+        336
+      ],
+      "parameters": {
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{\"subject\":\"Quick idea for your lead intake\",\"body\":\"Hi Jane, I noticed...\"}",
+        "autoFix": true
+      }
+    },
+    {
+      "id": "af3e6668-f856-4238-83b6-63718848fce7",
+      "name": "Prepare Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        112
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const row = $('Cap & Pick Target').item.json;\nlet parsed = $json.output;\nif (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch (e) { parsed = {}; } }\nif (!parsed || typeof parsed !== 'object') parsed = {};\nconst nl = String.fromCharCode(10);\nconst cr = String.fromCharCode(13);\nconst bt = String.fromCharCode(96);\nlet subject = String(parsed.subject || '').split(nl).join(' ').split(cr).join(' ').trim();\nwhile (subject.indexOf('  ') !== -1) subject = subject.split('  ').join(' ');\nlet body = String(parsed.body || '').split('**').join('').split(bt + bt + bt).join('').trim();\nbody = body.split(String.fromCharCode(92) + 'n').join(nl);\nif (!subject) subject = 'Quick idea for ' + (row['Company Name'] || 'your team');\nif (!body) body = 'Hi ' + String(row['CEO'] || 'there').split(' ')[0] + ', I took a quick look at ' + (row['Company Name'] || 'your site') + ' and mapped one automation that could save you time each week. Worth a quick reply?';\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst cut = body.lastIndexOf('--');\nif (cut > 0) body = body.slice(0, cut).trim();\nconst para = esc(body).split(nl).join('<br>');\nconst sig = \"<div style=\\\"margin-top:24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.65;color:#374151;\\\"><div style=\\\"color:#9ca3af;\\\">--</div><div style=\\\"font-weight:700;font-size:14px;color:#111827;\\\">Christian John Caabay Vallejos</div><div>n8n Automation Architect \\u2022 inodepi</div><div style=\\\"margin-top:6px;\\\"><a href=\\\"https://inodepi.github.io\\\" style=\\\"color:#b45309;text-decoration:none;\\\">inodepi.github.io</a> &nbsp;|&nbsp; <a href=\\\"https://github.com/inodepi\\\" style=\\\"color:#b45309;text-decoration:none;\\\">GitHub</a> &nbsp;|&nbsp; <a href=\\\"mailto:kristiandyanbusiness@gmail.com\\\" style=\\\"color:#b45309;text-decoration:none;\\\">kristiandyanbusiness@gmail.com</a> &nbsp;|&nbsp; WhatsApp: +63 938 604 2425</div><div style=\\\"margin-top:10px;font-size:11.5px;font-style:italic;color:#6b7280;\\\">Fully automated \\u2014 this email was written and sent by a workflow I built. The same build can run for your business.</div></div>\";\nconst html = '<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:#111827;\">' + para + '</div>' + sig;\nreturn { json: Object.assign({}, row, { subject: subject, body: html }) };"
+      }
+    },
+    {
+      "id": "96a8286d-19a8-4b89-86e7-b9a2e1995673",
+      "name": "Send Cold Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1248,
+        112
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json[\"email address\"] }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "webhookId": "9a5aef55-039b-41f9-9a18-8245b3d23f82"
+    },
+    {
+      "id": "e90a1571-c462-4f34-84a6-712b7626d444",
+      "name": "Wait 10 Minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        112
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 10,
+        "unit": "minutes"
+      },
+      "webhookId": "9916a33d-7e90-426a-9dd4-890508c9fa5b"
+    },
+    {
+      "id": "e8b2c4b1-5748-4670-9bed-1cee2c160e92",
+      "name": "Search Bounce",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1696,
+        112
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 1,
+        "simple": true,
+        "filters": {
+          "q": "=from:mailer-daemon {{ $(\"Prepare Email\").item.json[\"email address\"] }}",
+          "readStatus": "both",
+          "includeSpamTrash": true
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "webhookId": "0edb41e2-b579-43cc-86f4-fd3b41efdc4d"
+    },
+    {
+      "id": "207d0e7d-ec85-4a8f-9b22-2912ba36c652",
+      "name": "Bounced?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1920,
+        112
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "bbb3f2c8-36f1-432b-9dbc-c0707fa98e0a",
+      "name": "Mark Bounced",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2144,
+        16
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "email address"
+          ],
+          "value": {
+            "email address": "={{ $(\"Prepare Email\").item.json[\"email address\"] }}",
+            "Cold email sent": "Bounced",
+            "Final status": "Bounced",
+            "last_contacted": "={{ $now.toISO() }}",
+            "thread_id": "={{ $(\"Send Cold Email\").item.json.threadId }}"
+          },
+          "schema": [
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Cold email sent",
+              "displayName": "Cold email sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "Final status",
+              "displayName": "Final status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "last_contacted",
+              "displayName": "last_contacted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "15039e6c-3571-474d-89ff-b22b9f22fd88",
+      "name": "Notify Bounced",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        16
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "=⚠️ **Email Bounced — Sequence Stopped**\n• **Lead:** {{ $(\"Prepare Email\").item.json[\"CEO\"] }} — **{{ $(\"Prepare Email\").item.json[\"Company Name\"] }}**\n• **Email:** {{ $(\"Prepare Email\").item.json[\"email address\"] }}\n• **Action:** Marked Bounced in LEADS. No follow-ups will be sent.",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "f338394b-c2ee-4c31-8f4d-8bc4247333ec"
+    },
+    {
+      "id": "924ebbaa-cc13-4c3e-9ca2-78cb894950d7",
+      "name": "Compute Next Follow-Up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        208
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "function partsInTz(date, tz) {\n  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });\n  const p = {};\n  for (const x of fmt.formatToParts(date)) if (x.type !== 'literal') p[x.type] = x.value;\n  return p;\n}\nfunction localToUtc(y, m, d, h, min, tz) {\n  let guess = Date.UTC(y, m - 1, d, h, min, 0);\n  for (let i = 0; i < 3; i++) {\n    const p = partsInTz(new Date(guess), tz);\n    const actual = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));\n    const target = Date.UTC(y, m - 1, d, h, min, 0);\n    const diff = target - actual;\n    guess += diff;\n    if (Math.abs(diff) < 1000) break;\n  }\n  return new Date(guess).toISOString();\n}\nfunction addBusinessDays(y, m, d, n) {\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  let added = 0;\n  while (added < n) {\n    dt.setUTCDate(dt.getUTCDate() + 1);\n    const wd = dt.getUTCDay();\n    if (wd !== 0 && wd !== 6) added++;\n  }\n  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };\n}\nfunction nextBusinessAt930(tz, addDays) {\n  const p = partsInTz(new Date(), tz);\n  const y = Number(p.year), m = Number(p.month), d = Number(p.day);\n  const target = addBusinessDays(y, m, d, addDays);\n  return localToUtc(target.y, target.m, target.d, 9, 30, tz);\n}\nfunction localLabel(iso, tz) {\n  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso)); } catch (e) { return iso; }\n}\nconst row = $('Prepare Email').item.json;\nconst threadId = $('Send Cold Email').item.json.threadId;\nconst tz = String(row.timezone || 'America/New_York');\nconst best = nextBusinessAt930(tz, 3);\nreturn { json: Object.assign({}, row, { thread_id: threadId, 'Cold email sent': 'Sent', 'Final status': 'Active', best_send_time: best, next_send_local: localLabel(best, tz), last_contacted: new Date().toISOString() }) };"
+      }
+    },
+    {
+      "id": "69bfa708-20f7-425c-b137-8d9adc8ead1a",
+      "name": "Mark Delivered",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2368,
+        208
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "email address"
+          ],
+          "value": {
+            "email address": "={{ $json[\"email address\"] }}",
+            "Cold email sent": "Sent",
+            "Final status": "Active",
+            "thread_id": "={{ $json.thread_id }}",
+            "last_contacted": "={{ $json.last_contacted }}",
+            "best_send_time": "={{ $json.best_send_time }}"
+          },
+          "schema": [
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Cold email sent",
+              "displayName": "Cold email sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "Final status",
+              "displayName": "Final status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "last_contacted",
+              "displayName": "last_contacted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "best_send_time",
+              "displayName": "best_send_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "adb537be-94dd-4d9b-8cb2-849ac28ca811",
+      "name": "Notify Cold Email Sent",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        2592,
+        208
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "=✅ **Cold Email Sent**\n• **Lead:** {{ $(\"Compute Next Follow-Up\").item.json[\"CEO\"] }} — **{{ $(\"Compute Next Follow-Up\").item.json[\"Company Name\"] }}**\n• **Email:** {{ $(\"Compute Next Follow-Up\").item.json[\"email address\"] }}\n• **Fit Score:** {{ $(\"Compute Next Follow-Up\").item.json[\"fit score\"] }}/10\n• **Offer:** {{ $(\"Compute Next Follow-Up\").item.json[\"best workflow to offer\"] }}\n• **Next Follow-Up:** {{ $(\"Compute Next Follow-Up\").item.json.next_send_local }} ({{ $(\"Compute Next Follow-Up\").item.json.timezone }})",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "f7c8b5ee-1f5e-4008-ba48-f2d7cb985d30"
+    },
+    {
+      "id": "bcde9c97-8119-41ab-8657-2fce0faef021",
+      "name": "Sticky Note b58971c4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        16
+      ],
+      "parameters": {
+        "content": "## Workflow 2 setup\n- Bind the LEADS spreadsheet and LEADS tab in Read LEADS, Mark Bounced, Mark Delivered.\n- DAILY_SEND_CAP = 15 in Cap & Pick Target (and Workflow 3).\n- Credentials: google-service, Gmail account, OpenAI account, outreach-logs webhook.\n- Signature is hardcoded in Prepare Email: Christian / n8n workflow & web automation / https://inodepi.github.io/.\n- Bounce check waits 10 minutes, then searches from:mailer-daemon for the recipient.\n- LLM is Beam Free (model: beam-free) through the OpenAI account credential, temperature 0.2.",
+        "color": 5,
+        "width": 608,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Read LEADS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read LEADS": {
+      "main": [
+        [
+          {
+            "node": "Cap & Pick Target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cap & Pick Target": {
+      "main": [
+        [
+          {
+            "node": "Generate Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Email": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate Email",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Cold Email JSON",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cold Email JSON": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Generate Email",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email": {
+      "main": [
+        [
+          {
+            "node": "Send Cold Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Cold Email": {
+      "main": [
+        [
+          {
+            "node": "Compute Next Follow-Up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 10 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Search Bounce",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Bounce": {
+      "main": [
+        [
+          {
+            "node": "Bounced?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bounced?": {
+      "main": [
+        [
+          {
+            "node": "Mark Bounced",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Bounced": {
+      "main": [
+        [
+          {
+            "node": "Notify Bounced",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Next Follow-Up": {
+      "main": [
+        [
+          {
+            "node": "Mark Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Delivered": {
+      "main": [
+        [
+          {
+            "node": "Notify Cold Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Cold Email Sent": {
+      "main": [
+        [
+          {
+            "node": "Wait 10 Minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "e8a499a0-1eff-4b6d-b95c-eb97c77a6320",
+      "name": "Pick & Write",
+      "nodeNames": [
+        "Read LEADS",
+        "Cap & Pick Target",
+        "Generate Email",
+        "OpenAI Chat Model",
+        "Cold Email JSON",
+        "Prepare Email"
+      ],
+      "description": "Reads LEADS, enforces the daily cap, picks one due lead, and writes the email."
+    },
+    {
+      "id": "958685b1-4802-47cc-9966-558590cbfc70",
+      "name": "Send & Search",
+      "nodeNames": [
+        "Send Cold Email",
+        "Wait 10 Minutes",
+        "Search Bounce"
+      ],
+      "description": "Sends the cold email, waits 10 minutes, and searches for a bounce."
+    },
+    {
+      "id": "28987290-ecc5-4d75-845a-c5f71fd8ad58",
+      "name": "Bounce Notify",
+      "nodeNames": [
+        "Mark Bounced",
+        "Notify Bounced"
+      ],
+      "description": "Marks the lead Bounced and posts to outreach-logs."
+    },
+    {
+      "id": "8586dcee-bbb9-4625-b471-bcc2871038a5",
+      "name": "Delivered",
+      "nodeNames": [
+        "Compute Next Follow-Up",
+        "Mark Delivered",
+        "Notify Cold Email Sent"
+      ],
+      "description": "Computes the next follow-up window, marks the lead Active, and posts the confirmation."
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {},
+  "active": false,
+  "versionId": "95135d26-ecb8-4dee-98f1-0eacfff4bdb2"
+}

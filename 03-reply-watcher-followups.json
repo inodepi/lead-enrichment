@@ -1,0 +1,966 @@
+{
+  "name": "Cold Outreach 3 — Reply Watcher & Follow-Ups",
+  "description": "Every 30 min: watches Active Gmail threads, detects replies, sends 3 same-thread follow-ups at +3 business days, enforces shared 15/day cap.",
+  "nodes": [
+    {
+      "id": "959bb1a1-f8ca-49c4-9b8d-f9eccd2bfdc0",
+      "name": "Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        624
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ac43784d-0cea-4704-887a-c471f2a9d436",
+      "name": "Read LEADS",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        224,
+        624
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "options": {
+          "returnFirstMatch": false
+        }
+      }
+    },
+    {
+      "id": "27529e9f-dde9-4eae-b02d-eff29eced83d",
+      "name": "Cap & Filter Active",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        624
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const cap = 25;\nconst now = new Date();\nconst nowIso = now.toISOString();\nconst today = nowIso.slice(0, 10);\nconst rows = $input.all().map(i => i.json);\nconst sentToday = rows.filter(r => {\n  if (String(r['last_contacted'] || '').slice(0, 10) !== today) return false;\n  const cold = String(r['Cold email sent'] || '');\n  const fu = ['follow up 1', 'follow up 2', 'follow up 3', 'follow up 4'].some(k => String(r[k] || '') === 'Sent');\n  return cold === 'Sent' || cold === 'Bounced' || fu;\n}).length;\nconst remaining = Math.max(0, cap - sentToday);\nif (remaining === 0) return [];\nconst active = rows.filter(r => {\n  const status = String(r['Final status'] || '');\n  const cold = String(r['Cold email sent'] || '');\n  const due = String(r['best_send_time'] || '');\n  return status === 'Active' && cold === 'Sent' && cold !== 'Bounced' && status !== 'Bounced' && due !== '' && due <= nowIso && String(r['thread_id'] || '').trim() !== '';\n});\nactive.sort((a, b) => String(a['best_send_time']).localeCompare(String(b['best_send_time'])));\nreturn active.slice(0, remaining).map(r => ({ json: Object.assign({}, r, { sent_today: sentToday, remaining_cap: remaining }) }));"
+      }
+    },
+    {
+      "id": "aa3863ca-70b0-40eb-99a1-a63df5c2e20b",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "00fe7298-7734-439a-ad38-b4ab6eaac8eb",
+      "name": "Bounced or Missing Thread?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ String($json[\"Cold email sent\"] || \"\") === \"Bounced\" ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            },
+            {
+              "leftValue": "={{ String($json[\"Final status\"] || \"\") === \"Bounced\" ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            },
+            {
+              "leftValue": "={{ String($json.thread_id || \"\") === \"\" ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            }
+          ],
+          "combinator": "or"
+        }
+      }
+    },
+    {
+      "id": "657aadf5-207e-4991-86cc-dd2cc5e64c41",
+      "name": "Skip Bounced",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a93fedf7-b914-4f44-95a5-cbb35277885a",
+      "name": "Loop Active Rows",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        672,
+        624
+      ],
+      "parameters": {
+        "batchSize": 1
+      }
+    },
+    {
+      "id": "5b71ddf8-ba87-46b0-ae78-0827428fe4e4",
+      "name": "Get Gmail Thread",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        384
+      ],
+      "parameters": {
+        "resource": "thread",
+        "operation": "get",
+        "threadId": "={{ $json.thread_id }}",
+        "simple": true,
+        "options": {
+          "returnOnlyMessages": true
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "webhookId": "bb7ca993-36cf-4558-b9ea-a77a2abdcf8f"
+    },
+    {
+      "id": "f68fa8ed-b229-4456-9cb8-bede71e2917f",
+      "name": "Analyze Thread",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        384
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const row = $('Loop Active Rows').item.json;\nconst messages = Array.isArray($json.messages) ? $json.messages : [];\nconst nl = String.fromCharCode(10);\nconst fu1 = String(row['follow up 1'] || 'Pending');\nconst fu2 = String(row['follow up 2'] || 'Pending');\nconst fu3 = String(row['follow up 3'] || 'Pending');\nconst fu4 = String(row['follow up 4'] || 'Pending');\nconst expected = 1 + (fu1 === 'Sent' ? 1 : 0) + (fu2 === 'Sent' ? 1 : 0) + (fu3 === 'Sent' ? 1 : 0) + (fu4 === 'Sent' ? 1 : 0);\nconst replied = messages.length > expected;\nlet stage = 'Cold';\nlet replyField = 'replied_cold?';\nlet followupNumber = 0;\nlet action = 'skip';\nif (fu1 === 'Pending') { stage = 'Cold'; replyField = 'replied_cold?'; followupNumber = 1; action = 'send'; }\nelse if (fu2 === 'Pending') { stage = 'Follow-Up 1'; replyField = 'replied_fu1?'; followupNumber = 2; action = 'send'; }\nelse if (fu3 === 'Pending') { stage = 'Follow-Up 2'; replyField = 'replied_fu2?'; followupNumber = 3; action = 'send'; }\nelse if (fu4 === 'Pending') { stage = 'Follow-Up 3'; replyField = 'replied_fu3?'; followupNumber = 4; action = 'send'; }\nelse if (fu4 === 'Sent') { stage = 'Follow-Up 4'; replyField = 'replied_fu4?'; action = 'complete'; }\nif (replied) { action = 'reply'; replyField = stage === 'Cold' ? 'replied_cold?' : stage === 'Follow-Up 1' ? 'replied_fu1?' : stage === 'Follow-Up 2' ? 'replied_fu2?' : stage === 'Follow-Up 3' ? 'replied_fu3?' : 'replied_fu4?'; }\nconst first = String(row['CEO'] || 'there').split(' ')[0];\nconst offer = String(row['best workflow to offer'] || 'an automation that saves time each week');\nconst company = String(row['Company Name'] || 'your team');\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst sig = \"<div style=\\\"margin-top:24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.65;color:#374151;\\\"><div style=\\\"color:#9ca3af;\\\">--</div><div style=\\\"font-weight:700;font-size:14px;color:#111827;\\\">Christian John Caabay Vallejos</div><div>n8n Automation Architect \\u2022 inodepi</div><div style=\\\"margin-top:6px;\\\"><a href=\\\"https://inodepi.github.io\\\" style=\\\"color:#b45309;text-decoration:none;\\\">inodepi.github.io</a> &nbsp;|&nbsp; <a href=\\\"https://github.com/inodepi\\\" style=\\\"color:#b45309;text-decoration:none;\\\">GitHub</a> &nbsp;|&nbsp; <a href=\\\"mailto:kristiandyanbusiness@gmail.com\\\" style=\\\"color:#b45309;text-decoration:none;\\\">kristiandyanbusiness@gmail.com</a> &nbsp;|&nbsp; WhatsApp: +63 938 604 2425</div><div style=\\\"margin-top:10px;font-size:11.5px;font-style:italic;color:#6b7280;\\\">Fully automated \\u2014 this email was written and sent by a workflow I built. The same build can run for your business.</div></div>\";\nlet body = '';\nif (action === 'send') {\n  if (followupNumber === 1) body = 'Hi ' + first + ', just following up on my note about ' + offer + ' for ' + company + '. Worth a quick look?';\n  else if (followupNumber === 2) body = 'Hi ' + first + ', circling back once more on ' + offer + '. If now is not the time, just say so and I will close the loop.';\n  else if (followupNumber === 3) body = 'Hi ' + first + ', last note from me on ' + offer + '. If it is useful later, my door is open.';\n  else body = 'Hi ' + first + ', one last thing — if ' + offer + ' is not a fit for ' + company + ' right now, is there someone else you would pass it to? Either way, thanks for your time.';\n  body = '<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:#111827;\">' + esc(body).split(nl).join('<br>') + '</div>' + sig;\n}\nreturn { json: Object.assign({}, row, { messages_count: messages.length, expected_count: expected, replied: replied, replied_stage: stage, replied_field: replyField, followup_number: followupNumber, action: action, body: body }) };"
+      }
+    },
+    {
+      "id": "4e76ad61-735f-4da2-8b70-6f9587235a25",
+      "name": "Replied?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1568,
+        384
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action === \"reply\" ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "ed7fb1d6-c97b-47cb-aef4-37eb5886a230",
+      "name": "Mark Replied",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        192
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "email address"
+          ],
+          "value": {
+            "email address": "={{ $json[\"email address\"] }}",
+            "replied_cold?": "={{ $json.replied_field === \"replied_cold?\" ? \"Yes\" : $json[\"replied_cold?\"] }}",
+            "replied_fu1?": "={{ $json.replied_field === \"replied_fu1?\" ? \"Yes\" : $json[\"replied_fu1?\"] }}",
+            "replied_fu2?": "={{ $json.replied_field === \"replied_fu2?\" ? \"Yes\" : $json[\"replied_fu2?\"] }}",
+            "replied_fu3?": "={{ $json.replied_field === \"replied_fu3?\" ? \"Yes\" : $json[\"replied_fu3?\"] }}",
+            "replied_fu4?": "={{ $json.replied_field === \"replied_fu4?\" ? \"Yes\" : $json[\"replied_fu4?\"] }}",
+            "Final status": "Replied"
+          },
+          "schema": [
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "replied_cold?",
+              "displayName": "replied_cold?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu1?",
+              "displayName": "replied_fu1?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu2?",
+              "displayName": "replied_fu2?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu3?",
+              "displayName": "replied_fu3?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu4?",
+              "displayName": "replied_fu4?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "Final status",
+              "displayName": "Final status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8c5da005-43e4-4ab3-9b10-8de44d1c287c",
+      "name": "Notify Reply",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        288
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "=🔥 **NEW REPLY RECEIVED**\n• **Lead:** {{ $(\"Analyze Thread\").item.json[\"CEO\"] }} — **{{ $(\"Analyze Thread\").item.json[\"Company Name\"] }}**\n• **Email:** {{ $(\"Analyze Thread\").item.json[\"email address\"] }}\n• **Stage Replied At:** {{ $(\"Analyze Thread\").item.json.replied_stage }}\n• **Action:** Automation paused (Final status = Replied). Check Gmail thread {{ $(\"Analyze Thread\").item.json.thread_id }}.",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "c70d3b45-661b-4c63-b651-a8d14f4b992e"
+    },
+    {
+      "id": "72b86718-61b1-401a-aead-8a3dba2a174d",
+      "name": "Follow-Up Stage",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1792,
+        576
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "outputKey": "Send",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "send"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "Complete",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "complete"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "No Action"
+        }
+      }
+    },
+    {
+      "id": "9ff7c8cc-c75a-4897-abb9-b9e81b8cd298",
+      "name": "Send Follow-Up",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        480
+      ],
+      "parameters": {
+        "resource": "thread",
+        "operation": "reply",
+        "threadId": "={{ $json.thread_id }}",
+        "emailType": "html",
+        "message": "={{ $json.body }}",
+        "options": {
+          "replyToRecipientsOnly": true
+        }
+      },
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "webhookId": "fd90945d-0738-4bbe-906f-117a406d5733"
+    },
+    {
+      "id": "0b334901-9e7a-4e9b-91b3-b9ea2125093e",
+      "name": "Mark Follow-Up Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "function partsInTz(date, tz) {\n  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });\n  const p = {};\n  for (const x of fmt.formatToParts(date)) if (x.type !== 'literal') p[x.type] = x.value;\n  return p;\n}\nfunction localToUtc(y, m, d, h, min, tz) {\n  let guess = Date.UTC(y, m - 1, d, h, min, 0);\n  for (let i = 0; i < 3; i++) {\n    const p = partsInTz(new Date(guess), tz);\n    const actual = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));\n    const target = Date.UTC(y, m - 1, d, h, min, 0);\n    const diff = target - actual;\n    guess += diff;\n    if (Math.abs(diff) < 1000) break;\n  }\n  return new Date(guess).toISOString();\n}\nfunction addBusinessDays(y, m, d, n) {\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  let added = 0;\n  while (added < n) {\n    dt.setUTCDate(dt.getUTCDate() + 1);\n    const wd = dt.getUTCDay();\n    if (wd !== 0 && wd !== 6) added++;\n  }\n  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };\n}\nfunction nextBusinessAt930(tz, addDays) {\n  const p = partsInTz(new Date(), tz);\n  const y = Number(p.year), m = Number(p.month), d = Number(p.day);\n  const target = addBusinessDays(y, m, d, addDays);\n  return localToUtc(target.y, target.m, target.d, 9, 30, tz);\n}\nfunction localLabel(iso, tz) {\n  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso)); } catch (e) { return iso; }\n}\nconst row = $('Analyze Thread').item.json;\nconst n = Number(row.followup_number || 0);\nconst tz = String(row.timezone || 'America/New_York');\nconst best = nextBusinessAt930(tz, 3);\nreturn { json: Object.assign({}, row, {\n  'follow up 1': n === 1 ? 'Sent' : row['follow up 1'],\n  'follow up 2': n === 2 ? 'Sent' : row['follow up 2'],\n  'follow up 3': n === 3 ? 'Sent' : row['follow up 3'],\n  'follow up 4': n === 4 ? 'Sent' : row['follow up 4'],\n  best_send_time: best,\n  next_send_local: localLabel(best, tz),\n  last_contacted: new Date().toISOString()\n}) };"
+      }
+    },
+    {
+      "id": "42ae88ef-feba-4351-b9a9-55df56ecd545",
+      "name": "Update Follow-Up Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2464,
+        480
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "email address"
+          ],
+          "value": {
+            "email address": "={{ $json[\"email address\"] }}",
+            "follow up 1": "={{ $json[\"follow up 1\"] }}",
+            "follow up 2": "={{ $json[\"follow up 2\"] }}",
+            "follow up 3": "={{ $json[\"follow up 3\"] }}",
+            "follow up 4": "={{ $json[\"follow up 4\"] }}",
+            "best_send_time": "={{ $json.best_send_time }}",
+            "last_contacted": "={{ $json.last_contacted }}"
+          },
+          "schema": [
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "follow up 1",
+              "displayName": "follow up 1",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 2",
+              "displayName": "follow up 2",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 3",
+              "displayName": "follow up 3",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 4",
+              "displayName": "follow up 4",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "best_send_time",
+              "displayName": "best_send_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "last_contacted",
+              "displayName": "last_contacted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "456108ac-667c-4d37-b77a-f79dc2e14467",
+      "name": "Notify Follow-Up Sent",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        752
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "=📨 **Follow-Up #{{ $(\"Mark Follow-Up Sent\").item.json.followup_number }} Sent**\n• **Lead:** {{ $(\"Mark Follow-Up Sent\").item.json[\"CEO\"] }} — **{{ $(\"Mark Follow-Up Sent\").item.json[\"Company Name\"] }}**\n• **Email:** {{ $(\"Mark Follow-Up Sent\").item.json[\"email address\"] }}\n• **Thread ID:** {{ $(\"Mark Follow-Up Sent\").item.json.thread_id }}",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "5a831f9d-5692-4f65-932d-84a0fc32ca7a"
+    },
+    {
+      "id": "10e231bf-49bc-47e6-be30-067db80872e9",
+      "name": "Mark Completed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2016,
+        672
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LEADS"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "email address"
+          ],
+          "value": {
+            "email address": "={{ $(\"Analyze Thread\").item.json[\"email address\"] }}",
+            "Final status": "Completed",
+            "best_send_time": ""
+          },
+          "schema": [
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Final status",
+              "displayName": "Final status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "best_send_time",
+              "displayName": "best_send_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b6de3f30-b4e9-47b5-b7c3-85754c626a1e",
+      "name": "Notify Sequence Completed",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        672
+      ],
+      "parameters": {
+        "authentication": "webhook",
+        "operation": "sendLegacy",
+        "content": "=🏁 **Sequence Completed (No Reply)**\n• **Lead:** {{ $(\"Analyze Thread\").item.json[\"CEO\"] }} — **{{ $(\"Analyze Thread\").item.json[\"Company Name\"] }}**\n• **Email:** {{ $(\"Analyze Thread\").item.json[\"email address\"] }}\n• **Status:** Marked Completed.",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "a5385b75-e3e4-427a-81a4-fb4e06b34d8e"
+    },
+    {
+      "id": "374bc626-bef8-4c65-bf08-5e7db4d1e970",
+      "name": "No Action",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2016,
+        864
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "7744610f-185d-41a1-bd25-262669213587",
+      "name": "Sticky Note 424afe8d",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        96
+      ],
+      "parameters": {
+        "content": "## Workflow 3 setup\n- Bind the LEADS spreadsheet and LEADS tab in every Google Sheets node.\n- DAILY_SEND_CAP = 15 in Cap & Filter Active (shared with Workflow 2).\n- Credentials: google-service, Gmail account, outreach-logs and replies webhooks.\n- Reply detection compares Gmail thread messages.length against outbound count (1 cold, 2 FU1, 3 FU2, 4 FU3).\n- Follow-ups go out at +3 business days, 09:30 prospect local time. FU3 sent -> next run marks Completed.\n- Bounced rows are skipped before any follow-up.",
+        "color": 4,
+        "width": 1952,
+        "height": 656
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Read LEADS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read LEADS": {
+      "main": [
+        [
+          {
+            "node": "Cap & Filter Active",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cap & Filter Active": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bounced or Missing Thread?": {
+      "main": [
+        [
+          {
+            "node": "Skip Bounced",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Gmail Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Bounced": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Active Rows": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Bounced or Missing Thread?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Gmail Thread": {
+      "main": [
+        [
+          {
+            "node": "Analyze Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Thread": {
+      "main": [
+        [
+          {
+            "node": "Replied?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replied?": {
+      "main": [
+        [
+          {
+            "node": "Mark Replied",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Follow-Up Stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Replied": {
+      "main": [
+        [
+          {
+            "node": "Notify Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Reply": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Follow-Up Stage": {
+      "main": [
+        [
+          {
+            "node": "Send Follow-Up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Follow-Up": {
+      "main": [
+        [
+          {
+            "node": "Mark Follow-Up Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Follow-Up Sent": {
+      "main": [
+        [
+          {
+            "node": "Update Follow-Up Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Follow-Up Row": {
+      "main": [
+        [
+          {
+            "node": "Notify Follow-Up Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Follow-Up Sent": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Completed": {
+      "main": [
+        [
+          {
+            "node": "Notify Sequence Completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Sequence Completed": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Action": {
+      "main": [
+        [
+          {
+            "node": "Loop Active Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "49230079-8b73-4c0c-a602-a0d5315d9e87",
+      "name": "Active Selection",
+      "nodeNames": [
+        "Read LEADS",
+        "Cap & Filter Active"
+      ],
+      "description": "Reads LEADS and selects due Active rows within the shared daily cap."
+    },
+    {
+      "id": "5a6b8121-d31b-4ff4-b4b2-19280d17ce3b",
+      "name": "Active Thread Loop",
+      "nodeNames": [
+        "Loop Active Rows",
+        "Bounced or Missing Thread?",
+        "Skip Bounced",
+        "Get Gmail Thread",
+        "Analyze Thread",
+        "Replied?",
+        "Mark Replied",
+        "Notify Reply",
+        "Follow-Up Stage",
+        "Send Follow-Up",
+        "Mark Follow-Up Sent",
+        "Update Follow-Up Row",
+        "Notify Follow-Up Sent",
+        "Mark Completed",
+        "Notify Sequence Completed",
+        "No Action"
+      ],
+      "description": "Checks each Active thread, handles replies, and runs the 3-step follow-up sequence."
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {},
+  "active": false,
+  "versionId": "1875e5f6-3159-4483-b02c-ea626fd5f523"
+}

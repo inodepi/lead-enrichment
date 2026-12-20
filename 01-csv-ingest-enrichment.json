@@ -1,0 +1,898 @@
+{
+  "name": "Cold Outreach 1 — CSV Ingest & Enrichment",
+  "description": "Google Drive CSV intake, Jina AI scrape, OpenAI enrichment, timezone send scheduling, append to LEADS.",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 5,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "authentication": "serviceAccount",
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "YOUR_DRIVE_LEAD_CSV_FOLDER_ID",
+          "mode": "list",
+          "cachedResultName": "lead_csv"
+        },
+        "event": "fileCreated",
+        "options": {
+          "fileType": "all"
+        }
+      },
+      "id": "78ba6d66-dfaf-43c6-9d1b-9b67ff261b4d",
+      "name": "New CSV in lead_csv",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ String($json.name || \"\").toLowerCase().endsWith(\".csv\") ? \"yes\" : \"no\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "yes"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "953fc48b-3804-415e-bd4f-2a5582be220e",
+      "name": "Is CSV?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        224,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.id }}"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "9627cbdb-cf3a-4154-a1af-8f34acba7864",
+      "name": "Download CSV",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        448,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "headerRow": true,
+          "includeEmptyCells": false
+        }
+      },
+      "id": "6e321e5b-8c89-4d60-bfb0-ac0575636814",
+      "name": "Extract CSV",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "1262477622",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "9e92b77c-d861-487c-9e8a-801f8c546b09",
+      "name": "Read LEADS",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        192
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const existing = new Set($input.all().map(i => String(i.json['email address'] || '').trim().toLowerCase()).filter(Boolean));\nconst rows = $('Extract CSV').all().map(i => i.json);\nconst seen = new Set();\nconst out = [];\nfor (const r of rows) {\n  const email = String(r['email address'] || r['Email'] || r['Email Address'] || r['email'] || '').trim();\n  let website = String(r['website'] || r['Website'] || r['Company Website'] || r['company website'] || '').trim();\n  if (website && !website.toLowerCase().startsWith('http')) website = 'https://' + website;\n  if (!email || !website) continue;\n  const key = email.toLowerCase();\n  if (existing.has(key) || seen.has(key)) continue;\n  seen.add(key);\n  const first = String(r['First Name'] || r['first name'] || '').trim();\n  const last = String(r['Last Name'] || r['last name'] || '').trim();\n  const ceo = String(r['CEO'] || r['ceo'] || [first, last].filter(Boolean).join(' ') || r['Name'] || '').trim();\n  const company = String(r['Company Name'] || r['Company'] || r['company name'] || r['Organization'] || '').trim();\n  const phone = String(r['phone number'] || r['Phone'] || r['Phone Number'] || r['phone'] || '').trim();\n  out.push({ json: { 'Company Name': company, 'CEO': ceo, 'email address': email, 'phone number': phone, 'website': website } });\n}\nreturn out;"
+      },
+      "id": "db7fd2ad-5498-4607-aeca-3f4e38f9d974",
+      "name": "Filter New Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $(\"Download CSV\").first().json.id }}"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "YOUR_DRIVE_COMPLETED_FOLDER_ID",
+          "mode": "list",
+          "cachedResultName": "leads_csv_completed"
+        }
+      },
+      "id": "326b0a86-1770-452a-9da9-009b94d11866",
+      "name": "Move CSV to Completed",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1568,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=📥 **CSV Batch Processed**\n• **File:** {{ $(\"New CSV in lead_csv\").first().json.name }}\n• **New Leads Enriched:** {{ $(\"Filter New Leads\").all().length }}\n• **Sheet Status:** Set to Ready",
+        "options": {}
+      },
+      "id": "08136125-5e55-4f08-8e99-97bd34ecc033",
+      "name": "Notify lead-uploads",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        0
+      ],
+      "webhookId": "31860f36-75fa-4794-b309-a10ed8214782",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "=https://r.jina.ai/{{ $json.website }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Return-Format",
+              "value": "markdown"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "a6310860-e06d-4cf4-8dcd-45335b5bf53a",
+      "name": "Jina Scrape",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1568,
+        192
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "amount": 3.5
+      },
+      "id": "8bd4c260-d27a-48d3-8866-0629eda288bd",
+      "name": "Respect Jina Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        192
+      ],
+      "webhookId": "27163c04-a62f-4e6b-856f-4ba4b81fd8c8"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const row = $('Loop New Leads').item.json;\nlet raw = '';\nif ($json && typeof $json === 'object' && !$json.error) {\n  raw = String($json.data ?? $json.text ?? $json.body ?? '');\n}\nif (raw.toLowerCase().includes('failed to resolve') || raw.toLowerCase().includes('eai_again') || raw.toLowerCase().includes('enotfound')) raw = '';\nreturn { json: Object.assign({}, row, { scraped_context: raw.slice(0, 2500) }) };"
+      },
+      "id": "ddf6b1ee-0115-4b68-8570-025502a2326b",
+      "name": "Truncate Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a B2B lead enrichment analyst. Return strict JSON only.\nCompany: {{ $json[\"Company Name\"] }}\nWebsite: {{ $json.website }}\nScraped context:\n{{ $json.scraped_context }}\n\nScore ICP fit 1-10 for a solo automation consultant selling n8n workflow and web automation to small businesses. Pick the single best workflow to offer. Infer the prospect IANA timezone from the company location or website. Output JSON with keys fit_score (number), best_workflow_to_offer (string), timezone (IANA string).",
+        "hasOutputParser": true,
+        "batching": {
+          "batchSize": 1
+        },
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "You are a strict JSON generator. Output ONLY a valid JSON object with keys fit_score (number 1-10), best_workflow_to_offer (string), timezone (IANA string). No markdown, no code fences, no explanation."
+            }
+          ]
+        }
+      },
+      "id": "0a9a8960-7aff-4604-b815-118acfacea7c",
+      "name": "Enrich Lead",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2240,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "beam-free",
+          "mode": "list",
+          "cachedResultName": "beam-free"
+        },
+        "responsesApiEnabled": false,
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "6cb0e9dc-6a33-4292-899c-b55faefbd353",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        2256,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\"fit_score\":7,\"best_workflow_to_offer\":\"Lead intake + CRM sync\",\"timezone\":\"America/New_York\"}",
+        "autoFix": true
+      },
+      "id": "ecc01adf-d50c-4f4f-be6f-efd348950490",
+      "name": "Lead Enrichment JSON",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2384,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function isValidTz(tz) {\n  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date()); return true; } catch (e) { return false; }\n}\nfunction partsInTz(date, tz) {\n  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });\n  const p = {};\n  for (const x of fmt.formatToParts(date)) if (x.type !== 'literal') p[x.type] = x.value;\n  return p;\n}\nfunction localToUtc(y, m, d, h, min, tz) {\n  let guess = Date.UTC(y, m - 1, d, h, min, 0);\n  for (let i = 0; i < 3; i++) {\n    const p = partsInTz(new Date(guess), tz);\n    const actual = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));\n    const target = Date.UTC(y, m - 1, d, h, min, 0);\n    const diff = target - actual;\n    guess += diff;\n    if (Math.abs(diff) < 1000) break;\n  }\n  return new Date(guess).toISOString();\n}\nfunction addBusinessDays(y, m, d, n) {\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  let added = 0;\n  while (added < n) {\n    dt.setUTCDate(dt.getUTCDate() + 1);\n    const wd = dt.getUTCDay();\n    if (wd !== 0 && wd !== 6) added++;\n  }\n  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };\n}\nfunction nextBusinessAt930(tz, addDays) {\n  const now = new Date();\n  const p = partsInTz(now, tz);\n  let y = Number(p.year), m = Number(p.month), d = Number(p.day);\n  const h = Number(p.hour), min = Number(p.minute);\n  let target;\n  if (addDays === 0) {\n    const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();\n    const isWeekday = wd !== 0 && wd !== 6;\n    if (isWeekday && (h < 9 || (h === 9 && min < 30))) target = { y: y, m: m, d: d };\n    else target = addBusinessDays(y, m, d, 1);\n  } else {\n    target = addBusinessDays(y, m, d, addDays);\n  }\n  return localToUtc(target.y, target.m, target.d, 9, 30, tz);\n}\nfunction localLabel(iso, tz) {\n  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso)); } catch (e) { return iso; }\n}\nconst row = $('Truncate Context').item.json;\nlet parsed = $json.output;\nif (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch (e) { parsed = {}; } }\nif (!parsed || typeof parsed !== 'object') parsed = {};\nlet fit = Number(parsed.fit_score);\nif (!Number.isFinite(fit)) fit = 5;\nfit = Math.max(1, Math.min(10, Math.round(fit)));\nlet tz = String(parsed.timezone || '').trim();\nif (!tz || !isValidTz(tz)) tz = 'America/New_York';\nconst offer = String(parsed.best_workflow_to_offer || 'Lead intake and follow-up automation').trim();\nconst best = nextBusinessAt930(tz, 0);\nreturn { json: Object.assign({}, row, { 'fit score': fit, 'best workflow to offer': offer, timezone: tz, best_send_time: best, next_send_local: localLabel(best, tz) }) };"
+      },
+      "id": "02fb2238-b378-4637-9c41-71c60d31500f",
+      "name": "Build Lead Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2592,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "LEADS"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "1262477622",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company Name": "={{ $json[\"Company Name\"] }}",
+            "CEO": "={{ $json[\"CEO\"] }}",
+            "email address": "={{ $json[\"email address\"] }}",
+            "phone number": "={{ $json[\"phone number\"] }}",
+            "website": "={{ $json.website }}",
+            "scraped_context": "={{ $json.scraped_context }}",
+            "fit score": "={{ $json[\"fit score\"] }}",
+            "best workflow to offer": "={{ $json[\"best workflow to offer\"] }}",
+            "timezone": "={{ $json.timezone }}",
+            "best_send_time": "={{ $json.best_send_time }}",
+            "enriched?": "Yes",
+            "Cold email sent": "Pending",
+            "replied_cold?": "No",
+            "follow up 1": "Pending",
+            "replied_fu1?": "No",
+            "follow up 2": "Pending",
+            "replied_fu2?": "No",
+            "follow up 3": "Pending",
+            "replied_fu3?": "No",
+            "follow up 4": "Pending",
+            "replied_fu4?": "No",
+            "Final status": "Ready",
+            "thread_id": "",
+            "last_contacted": ""
+          },
+          "schema": [
+            {
+              "id": "Company Name",
+              "displayName": "Company Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "CEO",
+              "displayName": "CEO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "email address",
+              "displayName": "email address",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone number",
+              "displayName": "phone number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "website",
+              "displayName": "website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "scraped_context",
+              "displayName": "scraped_context",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "fit score",
+              "displayName": "fit score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "best workflow to offer",
+              "displayName": "best workflow to offer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "timezone",
+              "displayName": "timezone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "best_send_time",
+              "displayName": "best_send_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "enriched?",
+              "displayName": "enriched?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "Cold email sent",
+              "displayName": "Cold email sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_cold?",
+              "displayName": "replied_cold?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 1",
+              "displayName": "follow up 1",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu1?",
+              "displayName": "replied_fu1?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 2",
+              "displayName": "follow up 2",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu2?",
+              "displayName": "replied_fu2?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 3",
+              "displayName": "follow up 3",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu3?",
+              "displayName": "replied_fu3?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "follow up 4",
+              "displayName": "follow up 4",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "replied_fu4?",
+              "displayName": "replied_fu4?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "Final status",
+              "displayName": "Final status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "last_contacted",
+              "displayName": "last_contacted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "87b6efd4-310b-4efe-bf13-a303474f9847",
+      "name": "Append Lead to LEADS",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2816,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "a5f131ff-8a32-414d-bae2-49cf3adfea17",
+      "name": "Loop New Leads",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1344,
+        192
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "756916a3-494d-49c5-aae8-51d57f0ed611",
+      "name": "Skip Non-CSV",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        448,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Workflow 1 setup\n- Bind the lead_csv folder and leads_csv_completed folder in the Google Drive nodes.\n- Bind the LEADS spreadsheet and LEADS tab in the Google Sheets nodes.\n- Credentials: google-service (Drive/Sheets), OpenAI account.\n- Discord: lead-uploads webhook.\n- LLM is Beam Free (model: beam-free) through the OpenAI account credential, temperature 0.2.\n- Create the LEADS tab with the schema from Workflow 2/3 before activating.",
+        "height": 288,
+        "width": 2976,
+        "color": 6
+      },
+      "id": "6c67d0d2-b998-445f-ba91-2e6fda5fc705",
+      "name": "Sticky Note afd1c2cd",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        128
+      ]
+    }
+  ],
+  "connections": {
+    "New CSV in lead_csv": {
+      "main": [
+        [
+          {
+            "node": "Is CSV?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is CSV?": {
+      "main": [
+        [
+          {
+            "node": "Download CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Non-CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download CSV": {
+      "main": [
+        [
+          {
+            "node": "Extract CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV": {
+      "main": [
+        [
+          {
+            "node": "Read LEADS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read LEADS": {
+      "main": [
+        [
+          {
+            "node": "Filter New Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New Leads": {
+      "main": [
+        [
+          {
+            "node": "Loop New Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move CSV to Completed": {
+      "main": [
+        [
+          {
+            "node": "Notify lead-uploads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jina Scrape": {
+      "main": [
+        [
+          {
+            "node": "Respect Jina Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Truncate Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respect Jina Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Truncate Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Truncate Context": {
+      "main": [
+        [
+          {
+            "node": "Enrich Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Lead": {
+      "main": [
+        [
+          {
+            "node": "Build Lead Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Enrich Lead",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Lead Enrichment JSON",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Enrichment JSON": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Enrich Lead",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Row": {
+      "main": [
+        [
+          {
+            "node": "Append Lead to LEADS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Lead to LEADS": {
+      "main": [
+        [
+          {
+            "node": "Loop New Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop New Leads": {
+      "main": [
+        [
+          {
+            "node": "Move CSV to Completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Jina Scrape",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "3905520e-8851-4db6-9bbd-1ffebb561c62",
+      "name": "Done",
+      "nodeNames": [
+        "Move CSV to Completed",
+        "Notify lead-uploads"
+      ],
+      "description": "Archives the processed CSV and posts the batch summary."
+    },
+    {
+      "id": "ed52e1e6-2a36-43a8-afa7-68251f33bef3",
+      "name": "Intake & Dedupe",
+      "nodeNames": [
+        "Is CSV?",
+        "Download CSV",
+        "Extract CSV",
+        "Read LEADS",
+        "Filter New Leads",
+        "Skip Non-CSV"
+      ],
+      "description": "Validates the CSV, reads existing LEADS rows, and filters duplicates."
+    },
+    {
+      "id": "af889d58-359e-45eb-a6f6-aff4b5bdeeaa",
+      "name": "Enrichment Steps",
+      "nodeNames": [
+        "Jina Scrape",
+        "Respect Jina Rate Limit",
+        "Truncate Context",
+        "Enrich Lead",
+        "OpenAI Chat Model",
+        "Lead Enrichment JSON",
+        "Build Lead Row",
+        "Append Lead to LEADS"
+      ],
+      "description": "Scrapes each site, enriches with OpenAI, computes the send time, and appends to LEADS."
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "active": false,
+  "versionId": "d4fa0df0-8433-4ab3-91ae-208812b27fe5"
+}
